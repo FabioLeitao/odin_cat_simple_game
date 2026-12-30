@@ -91,7 +91,7 @@ main :: proc() {
     rl.SetWindowPosition(200,200)
     rl.SetWindowState({.WINDOW_RESIZABLE})
     rl.SetTargetFPS(500)
-    player_pos: rl.Vector2 
+    player_pos: rl.Vector2
     player_vel: rl.Vector2
     player_grounded: bool
     player_shinobi: bool
@@ -115,7 +115,8 @@ main :: proc() {
 
     level: Level
 
-    if level_data, ok := os.read_entire_file("level.json", context.temp_allocator); ok {
+    level_data, read_err := os.read_entire_file("level.json", context.temp_allocator)
+    if read_err == nil {
         if json.unmarshal(level_data, &level) != nil {     // tenta alocar o conteudo do json no array level se for compativel
             append(&level.platforms, rl.Vector2 { -20, 20 }) // cria uma plataforma minima em caso de falha
         }
@@ -177,7 +178,7 @@ main :: proc() {
 
         player_grounded = false
         player_shinobi = false
-        
+
         for platform in level.platforms {
             if rl.CheckCollisionRecs(player_feet_collider, platform_collider(platform)) && player_vel.y > 0 {
                 player_vel.y = 0
@@ -234,16 +235,19 @@ main :: proc() {
         free_all(context.temp_allocator)
     }
 
+    // Unload textures before closing window to prevent GPU memory leak
+    rl.UnloadTexture(platform_texture)
+    rl.UnloadTexture(player_run.texture)
+    rl.UnloadTexture(player_idle.texture)
+
     rl.CloseWindow()                                    // Fecha a janela
 
-    if level_data, err := json.marshal(level, allocator = context.temp_allocator); err == nil {   // exporta o level pra json se nao houver err
-        os.write_entire_file("level.json", level_data)
+    marshal_data, marshal_err := json.marshal(level, allocator = context.temp_allocator)
+    if marshal_err == nil {
+        write_err := os.write_entire_file("level.json", marshal_data)
+        _ = write_err
     }
 
     free_all(context.temp_allocator)
     delete(level.platforms)                             // apaga o array de plataformas para evitar o memory leak
-
-//    rl.UnloadTexture(platform_texture)
-//    rl.UnloadTexture(player_run.texture)
-//    rl.UnloadTexture(player_idle.texture)
 }
