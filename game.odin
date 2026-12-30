@@ -21,6 +21,13 @@ Animation :: struct {                               // Arruma as variaveis do ob
     name: Animation_Name,
 }
 
+platform_collider :: proc(pos: rl.Vector2) -> rl.Rectangle {
+    return {
+        pos.x, pos.y,
+        96, 16
+    }
+}
+
 update_animation :: proc(a: ^Animation) {
     a.frame_timer += rl.GetFrameTime()              // Calcula do frame da animação do personagem
 
@@ -65,49 +72,36 @@ Level :: struct {
     platforms: [dynamic]rl.Vector2
 }
 
-platform_collider :: proc(pos: rl.Vector2) -> rl.Rectangle {
-    return {
-        pos.x, pos.y,
-        96, 16
-    }
+Game_State :: struct {
+    player_pos: rl.Vector2,
+    player_vel: rl.Vector2,
+    player_grounded: bool,
+    player_flip: bool,
+    current_anim: Animation,
+    level: Level,
+    platform_texture: rl.Texture2D,
+    player_run: Animation,
+    player_idle: Animation,
+    editing: bool,
 }
 
-main :: proc() {
-    track: mem.Tracking_Allocator                   // rastrando momory allocators pra previnir memory leak
-    mem.tracking_allocator_init(&track, context.allocator)  // inicializando o default
-    context.allocator = mem.tracking_allocator(&track)
-
-    defer { // força o proximo bloco de codigo {} a rodar depois que terminar o main :: proc() {}, ou seja, qndo for terminar o programa
-        for _, entry in track.allocation_map {
-            fmt.eprintf("%v leaked %v bytes\n", entry.location, entry.size)  // loga pra debug onde e quanto houve memory leak
-        }
-        for entry in track.bad_free_array {
-            fmt.eprintf("%v bad free\n", entry.location)  // loga pra debug em qual array houve memory leak sem liberar de qq array
-        }
-        mem.tracking_allocator_destroy(&track)     // destroy o allocator pra apagar a memory leak detectada na marra
-    }
-
-    rl.InitWindow(1280, 720, "My Cat Game")       // Cria tela 720p (HD)
-    rl.SetWindowPosition(200,200)
+game_init :: proc(track: ^mem.Tracking_Allocator) -> Game_State {
+    rl.InitWindow(1280, 720, "My Cat Game")
+    rl.SetWindowPosition(200, 200)
     rl.SetWindowState({.WINDOW_RESIZABLE})
-    rl.SetTargetFPS(500)
-    player_pos: rl.Vector2
-    player_vel: rl.Vector2
-    player_grounded: bool
-    player_shinobi: bool
-    player_flip: bool                               // Sentido do personagem dependendo do sentido do movimento
+    rl.SetTargetFPS(60)
 
-    player_run := Animation {                       // Popula a struct do objeto com valores relevantes pra animação
-        texture = rl.LoadTexture("cat_run.png"),    // Textura dos frames do personagem correndo
+    player_run := Animation {
+        texture = rl.LoadTexture("cat_run.png"),
         num_frames = 4,
-        frame_length = 0.1,                         // Temporiza os frames
-        name = .Run
+        frame_length = 0.1,
+        name = .Run,
     }
 
     player_idle := Animation {
-        texture = rl.LoadTexture("cat_idle.png"),   // Textura dos frames do personagem parado
+        texture = rl.LoadTexture("cat_idle.png"),
         num_frames = 2,
-        frame_length = 0.5,                         // Temporiza os frames
+        frame_length = 0.5,
         name = .Idle,
     }
 
@@ -117,137 +111,178 @@ main :: proc() {
 
     level_data, read_err := os.read_entire_file("level.json", context.temp_allocator)
     if read_err == nil {
-        if json.unmarshal(level_data, &level) != nil {     // tenta alocar o conteudo do json no array level se for compativel
-            append(&level.platforms, rl.Vector2 { -20, 20 }) // cria uma plataforma minima em caso de falha
+        if json.unmarshal(level_data, &level) != nil {
+            append(&level.platforms, rl.Vector2 { -20, 20 })
         }
     } else {
-        append(&level.platforms, rl.Vector2 { -20, 20 }) // cria uma plataforma minima em caso de falha
+        append(&level.platforms, rl.Vector2 { -20, 20 })
     }
 
     platform_texture := rl.LoadTexture("platform.png")
 
-    editing := false
+    return Game_State {
+        player_pos = {0, 0},
+        player_vel = {0, 0},
+        player_grounded = false,
+        player_flip = false,
+        current_anim = current_anim,
+        level = level,
+        platform_texture = platform_texture,
+        player_run = player_run,
+        player_idle = player_idle,
+        editing = false,
+    }
+}
 
-    for !rl.WindowShouldClose() {                   // Roda o loop enquanto não pedir pra fechar a janela
-        rl.BeginDrawing()
-        rl.ClearBackground({110, 184, 168, 255})    // Pinta o fundo de ciano
-
-        if rl.IsKeyDown(.LEFT) {                    // Move pra esquerda
-            player_flip = true                      // Inverte o frame do personagem
-            player_vel.x = -100                     // 100 pixels por segundo
-
-            if current_anim.name != .Run {
-                current_anim = player_run
-            }
-
-        } else if rl.IsKeyDown(.RIGHT) {            // Move pra direita
-            player_flip = false                     // Normaliza o frame do personagem
-            player_vel.x = 100                      // 100 pixels por segundo
-
-            if current_anim.name != .Run {
-                current_anim = player_run
-            }
-
-        } else {                                    // Para
-            player_vel.x = 0
-            if current_anim.name != .Idle {
-                current_anim = player_idle
-            }
-
+game_update :: proc(state: ^Game_State, dt: f32) {
+    // Input
+    if rl.IsKeyDown(.LEFT) {
+        state.player_flip = true
+        state.player_vel.x = -100
+        if state.current_anim.name != .Run {
+            state.current_anim = state.player_run
         }
-
-        player_vel.y += 1000 * rl.GetFrameTime()    // Ativa a gravidade, o chão será o limite da tela
-
-        if player_grounded && rl.IsKeyPressed(.SPACE) { // Pula
-            player_vel.y = -300                         // 300 pixels por segundo
-//            player_shinobi = true
+    } else if rl.IsKeyDown(.RIGHT) {
+        state.player_flip = false
+        state.player_vel.x = 100
+        if state.current_anim.name != .Run {
+            state.current_anim = state.player_run
         }
-
-//        if player_shinobi && rl.IsKeyPressedRepeat(.SPACE) {  // Pulo duplo como ninja
-//            player_vel.y = -1000                        // 1000 pixles por segundo pra ir bem mais rápido
-//        }
-
-        player_pos += player_vel * rl.GetFrameTime()
-
-        player_feet_collider := rl.Rectangle {
-            player_pos.x - 4,
-            player_pos.y - 4,
-            8,
-            4,
+    } else {
+        state.player_vel.x = 0
+        if state.current_anim.name != .Idle {
+            state.current_anim = state.player_idle
         }
-
-        player_grounded = false
-        player_shinobi = false
-
-        for platform in level.platforms {
-            if rl.CheckCollisionRecs(player_feet_collider, platform_collider(platform)) && player_vel.y > 0 {
-                player_vel.y = 0
-                player_pos.y = platform.y
-                player_grounded = true
-//              player_shinobi = true
-            }
-        }
-
-        update_animation(&current_anim)                 // chama function da animação passando ponteiro pra posição do frame
-
-        screen_height := f32(rl.GetScreenHeight())
-
-        camera := rl.Camera2D {
-            zoom = screen_height/PixelWindowHeight,
-            offset = {f32(rl.GetScreenWidth()/2), f32(rl.GetScreenHeight()/2)},
-            target = player_pos,
-        }
-
-        rl.BeginMode2D(camera)
-        draw_animation(current_anim, player_pos, player_flip) // chama function de desenhar passando o quadro do frame, posicao do personagem e se está invertido
-//        rl.DrawRectangleRec(player_feet_collider, {0, 255, 0, 100})   // Descomentar para debugar se necessario
-        for platform in level.platforms {
-            rl.DrawTextureV(platform_texture, platform, rl.WHITE)
-        }
-
-        if rl.IsKeyPressed(.F2) {
-            editing = !editing
-        }
-
-        if editing {
-           mp := rl.GetScreenToWorld2D(rl.GetMousePosition(), camera)  // mouse position
-
-           rl.DrawTextureV(platform_texture, mp, rl.WHITE)
-
-           if rl.IsMouseButtonPressed(.LEFT) {
-                append(&level.platforms, mp)    // adiciona o vector2 da plataforma nova no dynamic array
-           }
-
-           if rl.IsMouseButtonPressed(.RIGHT) {
-                for p, idx in level.platforms {
-                    if rl.CheckCollisionPointRec(mp, platform_collider(p)) {
-                        unordered_remove(&level.platforms, idx)
-                        break                   // para o loop pq ja achamos a plataform a ser apagada, e mudamos o tamanho do array
-                    }
-                }
-           }
-        }
-
-        rl.EndMode2D()
-
-        rl.EndDrawing()
-
-        free_all(context.temp_allocator)
     }
 
-    // Unload textures before closing window to prevent GPU memory leak
-    rl.UnloadTexture(platform_texture)
-    rl.UnloadTexture(player_run.texture)
-    rl.UnloadTexture(player_idle.texture)
+    if state.player_grounded && rl.IsKeyPressed(.SPACE) {
+        state.player_vel.y = -300
+    }
 
-    rl.CloseWindow()                                    // Fecha a janela
+    // Physics
+    state.player_vel.y += 1000 * dt
+    state.player_pos += state.player_vel * dt
 
-    marshal_data, marshal_err := json.marshal(level, allocator = context.temp_allocator)
+    player_feet_collider := rl.Rectangle {
+        state.player_pos.x - 4,
+        state.player_pos.y - 4,
+        8,
+        4,
+    }
+
+    state.player_grounded = false
+
+    for platform in state.level.platforms {
+        if rl.CheckCollisionRecs(player_feet_collider, platform_collider(platform)) && state.player_vel.y > 0 {
+            state.player_vel.y = 0
+            state.player_pos.y = platform.y - 4  // Fix: offset by collider height
+            state.player_grounded = true
+        }
+    }
+
+    update_animation(&state.current_anim)
+
+    // Editor mode
+    if rl.IsKeyPressed(.F2) {
+        state.editing = !state.editing
+    }
+
+    if state.editing {
+        mp := rl.GetScreenToWorld2D(rl.GetMousePosition(), rl.Camera2D {
+            zoom = f32(rl.GetScreenHeight()) / PixelWindowHeight,
+            offset = {f32(rl.GetScreenWidth()/2), f32(rl.GetScreenHeight()/2)},
+            target = state.player_pos,
+        })
+
+        if rl.IsMouseButtonPressed(.LEFT) {
+            append(&state.level.platforms, mp)
+        }
+
+        if rl.IsMouseButtonPressed(.RIGHT) {
+            for p, idx in state.level.platforms {
+                if rl.CheckCollisionPointRec(mp, platform_collider(p)) {
+                    unordered_remove(&state.level.platforms, idx)
+                    break
+                }
+            }
+        }
+    }
+}
+
+game_draw :: proc(state: Game_State) {
+    rl.BeginDrawing()
+    rl.ClearBackground({110, 184, 168, 255})
+
+    screen_height := f32(rl.GetScreenHeight())
+    camera := rl.Camera2D {
+        zoom = screen_height / PixelWindowHeight,
+        offset = {f32(rl.GetScreenWidth()/2), f32(rl.GetScreenHeight()/2)},
+        target = state.player_pos,
+    }
+
+    rl.BeginMode2D(camera)
+    draw_animation(state.current_anim, state.player_pos, state.player_flip)
+    for platform in state.level.platforms {
+        rl.DrawTextureV(state.platform_texture, platform, rl.WHITE)
+    }
+
+    if state.editing {
+        mp := rl.GetScreenToWorld2D(rl.GetMousePosition(), camera)
+        rl.DrawTextureV(state.platform_texture, mp, rl.WHITE)
+    }
+
+    rl.EndMode2D()
+
+    rl.EndDrawing()
+}
+
+game_shutdown :: proc(state: Game_State) {
+    rl.UnloadTexture(state.platform_texture)
+    rl.UnloadTexture(state.player_run.texture)
+    rl.UnloadTexture(state.player_idle.texture)
+    rl.CloseWindow()
+
+    marshal_data, marshal_err := json.marshal(state.level, allocator = context.temp_allocator)
     if marshal_err == nil {
         write_err := os.write_entire_file("level.json", marshal_data)
         _ = write_err
     }
 
     free_all(context.temp_allocator)
-    delete(level.platforms)                             // apaga o array de plataformas para evitar o memory leak
+    // Note: level.platforms allocated with tracking allocator, will be tracked
+}
+
+main :: proc() {
+    track: mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track, context.allocator)
+    // Use tracking allocator only for level allocations, not globally
+    level_allocator := mem.tracking_allocator(&track)
+
+    defer {
+        for _, entry in track.allocation_map {
+            fmt.eprintf("%v leaked %v bytes\n", entry.location, entry.size)
+        }
+        for entry in track.bad_free_array {
+            fmt.eprintf("%v bad free\n", entry.location)
+        }
+        mem.tracking_allocator_destroy(&track)
+    }
+
+    // Temporarily use tracking allocator for level init
+    original_allocator := context.allocator
+    context.allocator = level_allocator
+
+    state := game_init(&track)
+
+    // Restore original allocator for game loop
+    context.allocator = original_allocator
+
+    for !rl.WindowShouldClose() {
+        dt := rl.GetFrameTime()
+        game_update(&state, dt)
+        game_draw(state)
+        free_all(context.temp_allocator)
+    }
+
+    game_shutdown(state)
 }
